@@ -1,0 +1,16 @@
+{
+  "name": "@butl/collector",
+  "version": "1.0.0",
+  "description": "SDK gửi dữ liệu ingestion cho React Native",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc"
+  },
+  "files": [
+    "dist"
+  ],
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}
