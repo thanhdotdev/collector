@@ -40,6 +40,10 @@ func (m *MockRepo) MoveToDLQ(ctx context.Context, entry *domain.IngestionEntry, 
 	return m.Called(ctx, entry, reason).Error(0)
 }
 
+func (m *MockRepo) SaveToDLQ(ctx context.Context, entry *domain.IngestionEntry, reason string) error {
+	return m.Called(ctx, entry, reason).Error(0)
+}
+
 func (m *MockRepo) UpdateStatus(ctx context.Context, id string, status domain.IngestionStatus, errLog string) error {
 	return m.Called(ctx, id, status, errLog).Error(0)
 }
@@ -96,23 +100,24 @@ func TestIngestionService_FlushOnTimeout(t *testing.T) {
 func TestIngestionService_FlushFallbackOnSaveBatchError(t *testing.T) {
 	repo := new(MockRepo)
 
-	// Lần 1: SaveBatch thất bại → data trở lại buffer
+	// Lần 1: SaveBatch thất bại
 	repo.On("SaveBatch", mock.Anything, mock.Anything).Return(errors.New("db down")).Once()
-	// Lần 2+: SaveBatch thành công
-	repo.On("SaveBatch", mock.Anything, mock.Anything).Return(nil)
+	// Kích hoạt rescue logic: Thử Save từng cái nhưng cũng fail -> Drop luôn
+	repo.On("Save", mock.Anything, mock.Anything).Return(errors.New("data too long")).Once()
 
-	svc := newTestIngestSvc(repo, 1, 150*time.Millisecond)
+	svc := newTestIngestSvc(repo, 1, 100*time.Millisecond)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go svc.Start(ctx)
 
 	_ = svc.ReceiveData(ctx, "proj", "src", "lead", []byte(`{}`))
 
-	// Chờ đủ thời gian: lần 1 fail (150ms), lần 2 success (300ms)
-	time.Sleep(500 * time.Millisecond)
+	// Chờ thời gian cho flush
+	time.Sleep(300 * time.Millisecond)
 
-	// SaveBatch phải được gọi ít nhất 2 lần do data trả về buffer sau fallback
-	repo.AssertNumberOfCalls(t, "SaveBatch", 2)
+	// Verify SaveBatch gọi 1 lần, Save gọi 1 lần, và KHÔNG gọi lại SaveBatch lần 2 (do đã bị drop)
+	repo.AssertNumberOfCalls(t, "SaveBatch", 1)
+	repo.AssertCalled(t, "Save", mock.Anything, mock.Anything)
 }
 
 func TestIngestionService_Flush_EmptyBuffer(t *testing.T) {

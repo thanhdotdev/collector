@@ -52,28 +52,33 @@ func (r *pgRepo) IncrementRetry(ctx context.Context, id string) error {
 
 func (r *pgRepo) MoveToDLQ(ctx context.Context, entry *domain.IngestionEntry, reason string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. Insert vào DLQ table
-		dlqData := map[string]interface{}{
-			"id":             entry.ID,
-			"project_id":     entry.ProjectID,
-			"source":         entry.Source,
-			"resource_type":  entry.ResourceType,
-			"raw_content":    entry.RawContent,
-			"status":         domain.StatusFailed,
-			"retry_count":    entry.RetryCount,
-			"error_log":      reason,
-			"created_at":     entry.CreatedAt,
-			"updated_at":     entry.UpdatedAt,
-			"failure_reason": reason,
-		}
-
-		if err := tx.Table("data_ingestion_dlq").Create(dlqData).Error; err != nil {
+		if err := r.saveToDLQ(tx, entry, reason); err != nil {
 			return err
 		}
-
 		// 2. Xóa khỏi bảng chính
 		return tx.Delete(entry).Error
 	})
+}
+
+func (r *pgRepo) SaveToDLQ(ctx context.Context, entry *domain.IngestionEntry, reason string) error {
+	return r.saveToDLQ(r.db.WithContext(ctx), entry, reason)
+}
+
+func (r *pgRepo) saveToDLQ(tx *gorm.DB, entry *domain.IngestionEntry, reason string) error {
+	dlqData := map[string]interface{}{
+		"id":             entry.ID,
+		"project_id":     entry.ProjectID,
+		"source":         entry.Source,
+		"resource_type":  entry.ResourceType,
+		"raw_content":    entry.RawContent,
+		"status":         domain.StatusFailed,
+		"retry_count":    entry.RetryCount,
+		"error_log":      reason,
+		"created_at":     entry.CreatedAt,
+		"updated_at":     entry.UpdatedAt,
+		"failure_reason": reason,
+	}
+	return tx.Table("data_ingestion_dlq").Create(dlqData).Error
 }
 
 func (r *pgRepo) UpdateStatus(ctx context.Context, id string, status domain.IngestionStatus, errLog string) error {

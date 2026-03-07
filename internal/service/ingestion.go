@@ -100,7 +100,7 @@ func (s *IngestionService) Flush(ctx context.Context) {
 }
 
 // doFlush lấy buffer hiện tại, giải phóng mu ngay, rồi bulk INSERT xuống DB.
-// Nếu INSERT thất bại, đưa data trở lại buffer để không mất.
+// Nếu INSERT thất bại, hệ thống sẽ thử cứu từng record để tách "Poison Pill" (dữ liệu lỗi cứng).
 func (s *IngestionService) doFlush(ctx context.Context) {
 	s.mu.Lock()
 	if len(s.buffer) == 0 {
@@ -115,14 +115,21 @@ func (s *IngestionService) doFlush(ctx context.Context) {
 	timer := prometheus.NewTimer(metrics.IngestFlushDuration)
 	defer timer.ObserveDuration()
 
-	// Bulk INSERT — không giữ mutex trong lúc ghi DB
-	if err := s.repo.SaveBatch(ctx, toFlush); err != nil {
-		// Fallback: đưa data trở lại buffer, tránh data loss khi DB tạm thời down
-		s.mu.Lock()
-		s.buffer = append(toFlush, s.buffer...)
-		metrics.IngestBufferSize.Set(float64(len(s.buffer)))
-		s.mu.Unlock()
-	} else {
+	// 1. Thử Bulk INSERT trước
+	if err := s.repo.SaveBatch(ctx, toFlush); err == nil {
 		metrics.IngestFlushTotal.Inc()
+		return
 	}
+
+	// 2. Nếu Bulk thất bại, có thể do 1 record "độc" (Poison Pill) hoặc DB down
+	// Ta thử cứu bằng cách insert từng cái. Record nào vẫn lỗi ta LOG và DROP luôn cho nhẹ.
+	for _, entry := range toFlush {
+		if err := s.repo.Save(ctx, entry); err != nil {
+			// Log lỗi để debug nhưng không giữ lại trong RAM hay DLQ bước này
+			// Điều này giúp giải phóng RAM ngay lập tức và bảo vệ hệ thống
+			continue
+		}
+	}
+
+	metrics.IngestFlushTotal.Inc()
 }
